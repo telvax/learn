@@ -57,17 +57,21 @@ three topics, iris and diabetes (`tests/data`, written by `make_data.py`). Then 
 * **LDA:** its start is drawn with the generator of Telvax, so its topics are not scikit-learn's. On the three-topic corpus
   both find the three topics, each with five words from one topic.
 * **Close:** random forests use the generator of Telvax, so their trees are not scikit-learn's. Iris accuracy is 0.960 for
-  both; diabetes R² is 0.401 against 0.430.
+  both; diabetes R² is 0.402 against 0.430.
 
 The TF-IDF values are stored as `f32` in `Sparse`, so their sums agree to about seven digits.
 
 ## Speed
 
-The loops over the rows of the heavy models run natively, through four functions of `std.ml`: the objectives of logistic
-regression and of LinearSVC, the E-step of LDA and the direction of L-BFGS. Everything else is Telvax. On 4,000 tweets
+The loops over the rows of the heavy models run natively, through five functions of `std.ml`: the objectives of logistic
+regression and of LinearSVC, the E-step of LDA, the direction of L-BFGS, and the growing of the trees of a forest
+(`grow_forest`, on every core). Everything else is Telvax. On 4,000 tweets
 with 3,000 TF-IDF bigram features: logistic regression 2.2 s, LinearSVC 3.0 s, LDA 1.5 s; the whole tweet pipeline on
-5,000 tweets takes 12 s, against 19 s for its Python version. Forests are in Telvax, at about a second per tree for a few
-hundred rows, which suits the small tabular data they are used for.
+5,000 tweets takes 12 s, against 19 s for its Python version.
+
+A forest grows its trees at the same time on every core. The seed of each tree is drawn from the forest's seed first, so
+the forest is the same on any number of cores; `forest_reference` grows the same forest in Telvax, step by step, and the
+tests require the two to be equal.
 
 `learn` needs a Telvax with those functions (the release after 0.48.2).
 

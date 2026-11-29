@@ -1,0 +1,98 @@
+# k-nearest neighbours, as scikit-learn's KNeighborsClassifier and KNeighborsRegressor with their defaults: Euclidean
+# distance, uniform weights, brute force (every training row is measured). The model is the training data itself.
+
+# A fitted model: the training rows, their classes (`y`, for a classifier) or values (`values`, for a regressor), and the
+# sorted classes.
+type KNeighbors:
+    x: List[List[Float]]
+    y: List[Text]
+    values: List[Float]
+    classes: List[Text]
+    k: Int
+
+fn int(n: u64) -> Int:
+    std.math.to_int(n)
+
+fn check(rows: u64, k: Int) -> Result[(), Text]:
+    if k < 1:
+        return Err(f"k is {k}; it has to be 1 or more")
+    if k > int(rows):
+        return Err(f"k is {k}, but there are only {rows} training row(s)")
+    Ok(())
+
+# A classifier of the rows `x` with classes `y`, voting among the `k` nearest rows.
+fn fit_knn_classifier(x: List[List[Float]], y: List[Text], k: Int) -> Result[KNeighbors, Text]:
+    check(x.len(), k)?
+    let seen: Map[Text, Int] = std.map.new()
+    for c in y:
+        seen.insert(c, 0)
+    Ok(KNeighbors(x: x, y: y, values: [], classes: seen.keys(), k: k))
+
+# A regressor: the mean of the values of the `k` nearest rows.
+fn fit_knn_regressor(x: List[List[Float]], y: List[Float], k: Int) -> Result[KNeighbors, Text]:
+    check(x.len(), k)?
+    Ok(KNeighbors(x: x, y: [], values: y, classes: [], k: k))
+
+# The squared Euclidean distance (the order is the same as the distance's).
+fn distance2(a: List[Float], b: List[Float]) -> Float:
+    var s = 0.0
+    var j = 0
+    for v in a:
+        let d = v - b.get(j).unwrap()
+        s = s + d * d
+        j = j + 1
+    s
+
+# The positions of the `k` training rows nearest to `row`, nearest first. Between equal distances the row that comes
+# first in the training data wins, as scikit-learn's brute force.
+fn nearest(m: KNeighbors, row: List[Float]) -> List[Int]:
+    var best: List[Int] = []
+    var dist: List[Float] = []
+    var i = 0
+    for r in m.x:
+        let d = distance2(r, row)
+        let full = int(best.len()) == m.k
+        if not full or d < dist.get(m.k - 1).unwrap():
+            # Insert after every distance that is not larger, so that earlier rows stay ahead of equal ones.
+            best.push(i)
+            dist.push(d)
+            var at = int(best.len()) - 1
+            while at > 0 and dist.get(at - 1).unwrap() > d:
+                best[at] = best.get(at - 1).unwrap()
+                dist[at] = dist.get(at - 1).unwrap()
+                at = at - 1
+            best[at] = i
+            dist[at] = d
+            if int(best.len()) > m.k:
+                best.pop()
+                dist.pop()
+        i = i + 1
+    best
+
+# The class of each row: the most frequent among its neighbours; a tie goes to the class first in sorted order.
+fn predict_knn_classes(m: KNeighbors, x: List[List[Float]]) -> List[Text]:
+    let out: List[Text] = []
+    for row in x:
+        let votes: Map[Text, Int] = std.map.new()
+        for i in nearest(m, row):
+            let c = m.y.get(i).unwrap()
+            votes.insert(c, votes.get(c).unwrap_or(0) + 1)
+        var winner = ""
+        var most = 0
+        for c in m.classes:
+            let n = votes.get(c).unwrap_or(0)
+            if n > most:
+                most = n
+                winner = c
+        out.push(winner)
+    out
+
+# The value of each row: the mean of the values of its neighbours.
+fn predict_knn_values(m: KNeighbors, x: List[List[Float]]) -> List[Float]:
+    let out: List[Float] = []
+    for row in x:
+        var s = 0.0
+        for i in nearest(m, row):
+            s = s + m.values.get(i).unwrap()
+        out.push(s / std.math.to_float(m.k))
+    out

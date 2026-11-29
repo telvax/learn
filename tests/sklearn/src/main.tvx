@@ -5,6 +5,8 @@ from learn.lda import fit_lda, top_words
 from learn.svm import fit_svc, predict_svc, decision
 from learn.bayes import fit_multinomial, fit_complement, predict
 from learn.tree import fit_forest_classifier, fit_forest_regressor, predict_classes, predict_values
+from learn.neighbors import fit_knn_classifier, predict_knn_classes, fit_knn_regressor, predict_knn_values
+from learn.kernel_svm import fit_kernel_svc, predict_kernel_svc, svc_options, pair_decisions, support_counts
 from learn.linear import fit_linear, predict_linear, fit_logistic, predict_logistic, probabilities, sparse_rows
 
 type Flower:
@@ -126,6 +128,51 @@ fn forests(data: Text) -> List[Text]:
     out.push(f"forest-diabetes r2={std.ml.r2(y.skip(342), predict_values(fr, x.skip(342))):.3f}")
     out
 
+fn kernels(data: Text) -> List[Text]:
+    let out: List[Text] = []
+    let iris: Table[Flower] = std.table.read_csv(data + "/iris.csv")
+    let rows = iris.to_rows() |> std.iter.map(f => [f.sepal_length, f.sepal_width, f.petal_length, f.petal_width])
+    let tr = every_third(rows.len(), False)
+    let te = every_third(rows.len(), True)
+    let pick = (idx: List[Int]) => idx |> std.iter.map(i => rows.get(i).unwrap())
+    let labels = (idx: List[Int]) => idx |> std.iter.map(i => iris.species.get(i).unwrap())
+    for kern in ["rbf", "linear", "poly"]:
+        var o = svc_options()
+        o.kernel = kern
+        let m = fit_kernel_svc(pick(tr), labels(tr), o).unwrap()
+        let p = predict_kernel_svc(m, pick(te))
+        let sv = support_counts(m, pick(tr), labels(tr)) |> std.iter.map(n => f"{n}")
+        out.push(f"svc-{kern} acc={six(std.ml.accuracy(labels(te), p))} sv={std.text.join(sv, ",")} {std.text.join(p |> std.iter.map(c => c.slice(0, 4)), ",")}")
+        var dual: List[Text] = []
+        var i = 0
+        for pair in m.pairs:
+            dual.push(f"b{i}={six(-pair.rho)}")
+            i = i + 1
+        var j = 0
+        for row in pick(te).take(5):
+            for d in pair_decisions(m, row):
+                dual.push(f"d{j}={six(d)}")
+                j = j + 1
+        out.push(f"svc-{kern}-dual {std.text.join(dual, " ")}")
+    out
+
+fn neighbours(data: Text) -> List[Text]:
+    let out: List[Text] = []
+    let iris: Table[Flower] = std.table.read_csv(data + "/iris.csv")
+    let rows = iris.to_rows() |> std.iter.map(f => [f.sepal_length, f.sepal_width, f.petal_length, f.petal_width])
+    let tr = every_third(rows.len(), False)
+    let te = every_third(rows.len(), True)
+    let pick = (idx: List[Int]) => idx |> std.iter.map(i => rows.get(i).unwrap())
+    let labels = (idx: List[Int]) => idx |> std.iter.map(i => iris.species.get(i).unwrap())
+    let kn = predict_knn_classes(fit_knn_classifier(pick(tr), labels(tr), 5).unwrap(), pick(te))
+    out.push(f"knn-iris acc={six(std.ml.accuracy(labels(te), kn))} {std.text.join(kn |> std.iter.map(c => c.slice(0, 4)), ",")}")
+    let d: Table[Patient] = std.table.read_csv(data + "/diabetes.csv")
+    let x = d.to_rows() |> std.iter.map(p => [p.age, p.sex, p.bmi, p.bp, p.s1, p.s2, p.s3, p.s4, p.s5, p.s6])
+    let y = std.tensor.to_vec(d.target)
+    let kr = predict_knn_values(fit_knn_regressor(x.take(342), y.take(342), 5).unwrap(), x.skip(342))
+    out.push(f"knn-diabetes r2={six(std.ml.r2(y.skip(342), kr))} {std.text.join(kr.take(20) |> std.iter.map(v => f"{v:.4f}"), ",")}")
+    out
+
 # Whether each topic's five heaviest words all belong to one of the three themes of the corpus, and which themes were found.
 fn topic_themes(topics: List[List[Text]]) -> Text:
     let themes: Map[Text, Text] = std.map.new()
@@ -162,4 +209,8 @@ fn main(data: Text = "../data", part: Text = "all") -> Text:
         out = out + lda_models(data)
     if part == "all" or part == "forests":
         out = out + forests(data)
+    if part == "all" or part == "kernels":
+        out = out + kernels(data)
+    if part == "all" or part == "neighbours":
+        out = out + neighbours(data)
     std.text.join(out, "\n")

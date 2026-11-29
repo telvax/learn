@@ -48,6 +48,18 @@ rf = RandomForestClassifier(n_estimators=50, random_state=42).fit(xi[tr], [yi[i]
 print(f"forest-iris acc={accuracy_score([yi[i] for i in te], rf.predict(xi[te])):.3f}")
 fr = RandomForestRegressor(n_estimators=30, random_state=42).fit(x[:342], yd[:342])
 print(f"forest-diabetes r2={r2_score(yd[342:], fr.predict(x[342:])):.3f}")
+from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+kn = KNeighborsClassifier().fit(xi[tr], [yi[i] for i in tr]).predict(xi[te])
+print(f"knn-iris acc={accuracy_score([yi[i] for i in te], kn):.6f} {','.join(c[:4] for c in kn)}")
+kr = KNeighborsRegressor().fit(x[:342], yd[:342]).predict(x[342:])
+print(f"knn-diabetes r2={r2_score(yd[342:], kr):.6f} {','.join(f'{v:.4f}' for v in kr[:20])}")
+from sklearn.svm import SVC
+for kern in ["rbf", "linear", "poly"]:
+    ytr = [yi[i] for i in tr]
+    sv = SVC(kernel=kern, decision_function_shape="ovo").fit(xi[tr], ytr)
+    pk = sv.predict(xi[te]); dk = sv.decision_function(xi[te][:5]).ravel()
+    print(f"svc-{kern} acc={accuracy_score([yi[i] for i in te], pk):.6f} sv={','.join(str(n) for n in sv.n_support_)} {','.join(c[:4] for c in pk)}")
+    print(f"svc-{kern}-dual " + " ".join(f"b{i}={v:.6f}" for i, v in enumerate(sv.intercept_)) + " " + " ".join(f"d{i}={v:.6f}" for i, v in enumerate(dk)))
 from sklearn.decomposition import LatentDirichletAllocation
 themes = {}
 for name, words in {"sport": "goal match team player coach league score win season stadium ball referee", "tech": "software computer data code network chip cloud model server app startup robot", "food": "recipe cook kitchen flavor bread cheese wine dinner sauce garden fresh taste"}.items():

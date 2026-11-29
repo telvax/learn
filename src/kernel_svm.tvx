@@ -1,0 +1,382 @@
+# Support vector classification with kernels, as scikit-learn's SVC (which is libsvm): the dual problem solved by SMO with
+# libsvm's second-order choice of the working pair (WSS3), one-vs-one for several classes, and a vote to predict. The
+# linear SVC of `svm.tvx` solves the primal of another loss and stays for large sparse text.
+
+# The options of the model. `kernel` is "rbf", "linear" or "poly"; `gamma` None is scikit-learn's "scale",
+# 1 / (features * the variance of x).
+type SVCOptions:
+    kernel: Text
+    c: Float
+    gamma: Float?
+    degree: Int
+    coef0: Float
+    tol: Float
+
+# One binary model of the one-vs-one scheme: class `first` (+1) against class `second` (-1). The decision of a row is
+# the sum over the support vectors of `coef * K(vector, row)`, minus `rho`.
+type SVCPair:
+    first: Int
+    second: Int
+    vectors: List[List[Float]]
+    coef: List[Float]
+    rho: Float
+    # The SMO steps it took, as scikit-learn's `n_iter_`.
+    iterations: Int
+
+type SVC:
+    classes: List[Text]
+    kernel: Text
+    gamma: Float
+    degree: Int
+    coef0: Float
+    pairs: List[SVCPair]
+
+fn int(n: u64) -> Int:
+    std.math.to_int(n)
+
+# scikit-learn's defaults: an RBF kernel, C = 1, gamma "scale", degree 3, coef0 0, tolerance 1e-3.
+fn svc_options() -> SVCOptions:
+    SVCOptions(kernel: "rbf", c: 1.0, gamma: None, degree: 3, coef0: 0.0, tol: 1.0e-3)
+
+fn dot(a: List[Float], b: List[Float]) -> Float:
+    var s = 0.0
+    var j = 0
+    for v in a:
+        s = s + v * b.get(j).unwrap()
+        j = j + 1
+    s
+
+fn kernel(kind: Text, gamma: Float, degree: Int, coef0: Float, a: List[Float], b: List[Float]) -> Float:
+    if kind == "linear":
+        return dot(a, b)
+    if kind == "poly":
+        return std.math.pow(gamma * dot(a, b) + coef0, std.math.to_float(degree))
+    var s = 0.0
+    var j = 0
+    for v in a:
+        let d = v - b.get(j).unwrap()
+        s = s + d * d
+        j = j + 1
+    std.math.exp(-gamma * s)
+
+# NumPy's pairwise sum of `n` values from `lo`: 8 running sums for up to 128 values, halves above that. `x.var()` sums
+# this way, and gamma "scale" has to be the same number to the last bit.
+fn pairwise(a: List[Float], lo: Int, n: Int) -> Float:
+    if n < 8:
+        var s = 0.0
+        for i in range(lo, lo + n):
+            s = s + a.get(i).unwrap()
+        return s
+    if n <= 128:
+        var r: List[Float] = []
+        for j in range(8):
+            r.push(a.get(lo + j).unwrap())
+        var i = 8
+        while i < n - n % 8:
+            for j in range(8):
+                r[j] = r.get(j).unwrap() + a.get(lo + i + j).unwrap()
+            i = i + 8
+        var s = ((r.get(0).unwrap() + r.get(1).unwrap()) + (r.get(2).unwrap() + r.get(3).unwrap())) + ((r.get(4).unwrap() + r.get(5).unwrap()) + (r.get(6).unwrap() + r.get(7).unwrap()))
+        while i < n:
+            s = s + a.get(lo + i).unwrap()
+            i = i + 1
+        return s
+    var half = n / 2
+    half = half - half % 8
+    pairwise(a, lo, half) + pairwise(a, lo + half, n - half)
+
+# The variance of every value of `x` together, as NumPy's `x.var()`.
+fn variance(x: List[List[Float]]) -> Float:
+    var flat: List[Float] = []
+    for row in x:
+        for v in row:
+            flat.push(v)
+    let n = int(flat.len())
+    let mean = pairwise(flat, 0, n) / std.math.to_float(n)
+    let sq = flat |> std.iter.map(v => (v - mean) * (v - mean))
+    pairwise(sq, 0, n) / std.math.to_float(n)
+
+# The values as `f32` and back. libsvm keeps the rows of Q in single precision (`Qfloat`), and the path of SMO depends
+# on it, so the same rounding gives the same solution.
+fn as_f32(values: List[Float]) -> List[Float]:
+    let t: Tensor[f32, R, C] = std.tensor.from_rows([values])
+    std.tensor.to_vec(t) |> std.iter.map(v => std.math.to_float(v))
+
+# The kernel as libsvm's solver computes it: the RBF from the squares of the rows (`|a|^2 + |b|^2 - 2 a.b`), which
+# rounds a little differently from the sum of the squared differences.
+fn q_kernel(m: SVC, a: List[Float], b: List[Float]) -> Float:
+    if m.kernel == "rbf":
+        return std.math.exp(-m.gamma * (dot(a, a) + dot(b, b) - 2.0 * dot(a, b)))
+    kernel(m.kernel, m.gamma, m.degree, m.coef0, a, b)
+
+# A row of Q (Q[i][t] = y[i] y[t] K(x[i], x[t])), kept while the cache has room.
+type Rows:
+    cache: List[List[Float]]
+    room: Int
+
+fn q_row(m: SVC, x: List[List[Float]], y: List[Float], rows: Rows, i: Int) -> List[Float]:
+    let cached = rows.cache.get(i).unwrap()
+    if not cached.is_empty():
+        return cached
+    let xi = x.get(i).unwrap()
+    let yi = y.get(i).unwrap()
+    var out: List[Float] = []
+    var t = 0
+    for xt in x:
+        out.push(yi * y.get(t).unwrap() * q_kernel(m, xi, xt))
+        t = t + 1
+    out = as_f32(out)
+    if rows.room >= int(out.len()):
+        rows.cache[i] = out
+        rows.room = rows.room - int(out.len())
+    out
+
+# libsvm's solver of min 1/2 a'Qa - e'a with 0 <= a <= c and y'a = 0, for labels `y` of +1 and -1. Gives the alphas and rho.
+fn solve(m: SVC, x: List[List[Float]], y: List[Float], c: Float, eps: Float) -> (List[Float], Float, Int):
+    let n = int(x.len())
+    let tau = 1.0e-12
+    var alpha: List[Float] = []
+    var g: List[Float] = []
+    var qd: List[Float] = []
+    var empty: List[List[Float]] = []
+    for i in range(n):
+        alpha.push(0.0)
+        g.push(-1.0)
+        qd.push(q_kernel(m, x.get(i).unwrap(), x.get(i).unwrap()))
+        empty.push([])
+    # About 4 million cached values, as libsvm's cache of 200 MB holds for a problem of this size.
+    let rows = Rows(cache: empty, room: 4000000)
+    let max_iter = std.math.max(10000000, 100 * n)
+    var iter = 0
+    while iter < max_iter:
+        # The first index: the most violating one.
+        var gmax = -1.0e300
+        var i = -1
+        for t in range(n):
+            if y.get(t).unwrap() > 0.0:
+                if alpha.get(t).unwrap() < c and -g.get(t).unwrap() >= gmax:
+                    gmax = -g.get(t).unwrap()
+                    i = t
+            else:
+                if alpha.get(t).unwrap() > 0.0 and g.get(t).unwrap() >= gmax:
+                    gmax = g.get(t).unwrap()
+                    i = t
+        if i < 0:
+            break
+        let qi = q_row(m, x, y, rows, i)
+        let yi = y.get(i).unwrap()
+        # The second index: the largest decrease of the objective (second order).
+        var gmax2 = -1.0e300
+        var obj_min = 1.0e300
+        var j = -1
+        for t in range(n):
+            let gt = g.get(t).unwrap()
+            if y.get(t).unwrap() > 0.0:
+                if alpha.get(t).unwrap() > 0.0:
+                    let diff = gmax + gt
+                    if gt >= gmax2:
+                        gmax2 = gt
+                    if diff > 0.0:
+                        var quad = qd.get(i).unwrap() + qd.get(t).unwrap() - 2.0 * yi * qi.get(t).unwrap()
+                        if quad <= 0.0:
+                            quad = tau
+                        let obj = -(diff * diff) / quad
+                        if obj <= obj_min:
+                            j = t
+                            obj_min = obj
+            else:
+                if alpha.get(t).unwrap() < c:
+                    let diff = gmax - gt
+                    if -gt >= gmax2:
+                        gmax2 = -gt
+                    if diff > 0.0:
+                        var quad = qd.get(i).unwrap() + qd.get(t).unwrap() + 2.0 * yi * qi.get(t).unwrap()
+                        if quad <= 0.0:
+                            quad = tau
+                        let obj = -(diff * diff) / quad
+                        if obj <= obj_min:
+                            j = t
+                            obj_min = obj
+        if gmax + gmax2 < eps or j < 0:
+            break
+        iter = iter + 1
+        let qj = q_row(m, x, y, rows, j)
+        let (old_i, old_j) = (alpha.get(i).unwrap(), alpha.get(j).unwrap())
+        var ai = old_i
+        var aj = old_j
+        if yi != y.get(j).unwrap():
+            var quad = qd.get(i).unwrap() + qd.get(j).unwrap() + 2.0 * qi.get(j).unwrap()
+            if quad <= 0.0:
+                quad = tau
+            let delta = (-g.get(i).unwrap() - g.get(j).unwrap()) / quad
+            let diff = ai - aj
+            ai = ai + delta
+            aj = aj + delta
+            if diff > 0.0:
+                if aj < 0.0:
+                    aj = 0.0
+                    ai = diff
+            else:
+                if ai < 0.0:
+                    ai = 0.0
+                    aj = -diff
+            if diff > 0.0:
+                if ai > c:
+                    ai = c
+                    aj = c - diff
+            else:
+                if aj > c:
+                    aj = c
+                    ai = c + diff
+        else:
+            var quad = qd.get(i).unwrap() + qd.get(j).unwrap() - 2.0 * qi.get(j).unwrap()
+            if quad <= 0.0:
+                quad = tau
+            let delta = (g.get(i).unwrap() - g.get(j).unwrap()) / quad
+            let sum = ai + aj
+            ai = ai - delta
+            aj = aj + delta
+            if sum > c:
+                if ai > c:
+                    ai = c
+                    aj = sum - c
+            else:
+                if aj < 0.0:
+                    aj = 0.0
+                    ai = sum
+            if sum > c:
+                if aj > c:
+                    aj = c
+                    ai = sum - c
+            else:
+                if ai < 0.0:
+                    ai = 0.0
+                    aj = sum
+        alpha[i] = ai
+        alpha[j] = aj
+        let (di, dj) = (ai - old_i, aj - old_j)
+        for t in range(n):
+            # `G += (Q_i di + Q_j dj)`, in libsvm's order, so the sums round the same way.
+            g[t] = g.get(t).unwrap() + (qi.get(t).unwrap() * di + qj.get(t).unwrap() * dj)
+    # rho: the mean of y G over the free alphas, or the middle of the bounds when none is free.
+    var free = 0
+    var sum_free = 0.0
+    var ub = 1.0e300
+    var lb = -1.0e300
+    for t in range(n):
+        let yt = y.get(t).unwrap()
+        let yg = yt * g.get(t).unwrap()
+        let a = alpha.get(t).unwrap()
+        if a >= c:
+            if yt < 0.0:
+                ub = std.math.min(ub, yg)
+            else:
+                lb = std.math.max(lb, yg)
+        elif a <= 0.0:
+            if yt > 0.0:
+                ub = std.math.min(ub, yg)
+            else:
+                lb = std.math.max(lb, yg)
+        else:
+            free = free + 1
+            sum_free = sum_free + yg
+    let rho = sum_free / std.math.to_float(free) if free > 0 else (ub + lb) / 2.0
+    (alpha, rho, iter)
+
+# Fits one-vs-one models for every pair of classes of `y` (sorted), on the rows of each pair in their order.
+fn fit_kernel_svc(x: List[List[Float]], y: List[Text], options: SVCOptions) -> Result[SVC, Text]:
+    if x.is_empty():
+        return Err("there are no training rows")
+    if options.kernel != "rbf" and options.kernel != "linear" and options.kernel != "poly":
+        return Err(f"the kernel is `{options.kernel}`; it has to be rbf, linear or poly")
+    if options.c <= 0.0:
+        return Err(f"c is {options.c}; it has to be above 0")
+    let seen: Map[Text, Int] = std.map.new()
+    for label in y:
+        seen.insert(label, 0)
+    let classes = seen.keys()
+    if classes.len() < 2:
+        return Err("there has to be more than one class")
+    let features = std.math.to_float(x.get(0).unwrap().len())
+    let var_x = variance(x)
+    let gamma = options.gamma.unwrap_or(1.0 / (features * var_x) if var_x > 0.0 else 1.0)
+    var model = SVC(classes: classes, kernel: options.kernel, gamma: gamma, degree: options.degree, coef0: options.coef0, pairs: [])
+    let k = int(classes.len())
+    for a in range(k):
+        for b in range(a + 1, k):
+            let (ca, cb) = (classes.get(a).unwrap(), classes.get(b).unwrap())
+            var px: List[List[Float]] = []
+            var py: List[Float] = []
+            # libsvm takes the rows of the first class, then those of the second.
+            for (label, sign) in [(ca, 1.0), (cb, -1.0)]:
+                var r = 0
+                for row in x:
+                    if y.get(r).unwrap() == label:
+                        px.push(row)
+                        py.push(sign)
+                    r = r + 1
+            let (alpha, rho, steps) = solve(model, px, py, options.c, options.tol)
+            var vectors: List[List[Float]] = []
+            var coef: List[Float] = []
+            var t = 0
+            for al in alpha:
+                if al > 0.0:
+                    vectors.push(px.get(t).unwrap())
+                    coef.push(al * py.get(t).unwrap())
+                t = t + 1
+            model.pairs.push(SVCPair(first: a, second: b, vectors: vectors, coef: coef, rho: rho, iterations: steps))
+    Ok(model)
+
+# The decision of every pair for a row, in the order of the pairs (scikit-learn's decision_function_shape="ovo").
+fn pair_decisions(m: SVC, row: List[Float]) -> List[Float]:
+    let out: List[Float] = []
+    for p in m.pairs:
+        var s = 0.0
+        var t = 0
+        for v in p.vectors:
+            s = s + p.coef.get(t).unwrap() * kernel(m.kernel, m.gamma, m.degree, m.coef0, v, row)
+            t = t + 1
+        out.push(s - p.rho)
+    out
+
+# The class of each row: the most votes over the pairs; a tie goes to the class first in sorted order.
+fn predict_kernel_svc(m: SVC, x: List[List[Float]]) -> List[Text]:
+    let k = int(m.classes.len())
+    let out: List[Text] = []
+    for row in x:
+        var votes: List[Int] = []
+        for c in range(k):
+            votes.push(0)
+        var p = 0
+        for d in pair_decisions(m, row):
+            let pair = m.pairs.get(p).unwrap()
+            let winner = pair.first if d > 0.0 else pair.second
+            votes[winner] = votes.get(winner).unwrap() + 1
+            p = p + 1
+        var best = 0
+        for c in range(k):
+            if votes.get(c).unwrap() > votes.get(best).unwrap():
+                best = c
+        out.push(m.classes.get(best).unwrap())
+    out
+
+# The number of support vectors of each class, as scikit-learn's `n_support_`: a training row counts once, if it is a
+# support vector of any pair.
+fn support_counts(m: SVC, x: List[List[Float]], y: List[Text]) -> List[Int]:
+    var counts: List[Int] = []
+    for c in m.classes:
+        var n = 0
+        var r = 0
+        for row in x:
+            if y.get(r).unwrap() == c:
+                var found = False
+                for p in m.pairs:
+                    if m.classes.get(p.first).unwrap() == c or m.classes.get(p.second).unwrap() == c:
+                        for v in p.vectors:
+                            if v == row:
+                                found = True
+                if found:
+                    n = n + 1
+            r = r + 1
+        counts.push(n)
+    counts

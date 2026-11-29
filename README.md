@@ -26,6 +26,8 @@ the vectorizer or the `std.ml.Features` it needs.
 | `learn.bayes` | `fit_multinomial(x, y, alpha)`, `fit_complement(x, y, alpha)`, `predict`, `scores` | `MultinomialNB`, `ComplementNB` |
 | `learn.linear` | `fit_linear(rows, y)`, `predict_linear`; `fit_logistic(x, y, c, iterations)`, `predict_logistic`, `probabilities`; `sparse_rows(rows)` | `LinearRegression`; `LogisticRegression(C=c)` (multinomial, L-BFGS) |
 | `learn.svm` | `fit_svc(x, y, c, iterations)`, `predict_svc`, `decision` | `LinearSVC(C=c)` (squared hinge, one against the rest) |
+| `learn.kernel_svm` | `fit_kernel_svc(rows, y, options)`, `predict_kernel_svc`, `pair_decisions`; `svc_options()` gives the defaults (`kernel` "rbf", "linear" or "poly", `c`, `gamma` with `None` for "scale", `degree`, `coef0`, `tol`) | `SVC` (libsvm: SMO, one-vs-one, a vote) |
+| `learn.neighbors` | `fit_knn_classifier(rows, y, k)`, `predict_knn_classes`; `fit_knn_regressor(rows, y, k)`, `predict_knn_values` | `KNeighborsClassifier`, `KNeighborsRegressor` (Euclidean, uniform weights, brute force) |
 | `learn.lda` | `fit_lda(counts, topics, max_iter, seed)`, `top_words`, `topic_shares` | `LatentDirichletAllocation` (batch variational Bayes) |
 | `learn.tree` | `fit_forest_classifier(rows, y, trees, seed)`, `fit_forest_regressor(rows, y, trees, seed)`, `predict_classes`, `predict_values` | `RandomForestClassifier`, `RandomForestRegressor` (CART, bootstrap, `sqrt` features for classes, all for numbers) |
 
@@ -39,7 +41,11 @@ three topics, iris and diabetes (`tests/data`, written by `make_data.py`). Then 
 * **The same, digit for digit:**
   * the vocabulary and its 20 most frequent words, the counts and the idf;
   * the predictions and accuracy of both Naive Bayes, on counts and on TF-IDF;
-  * the intercept, the ten coefficients and R² of least squares.
+  * the intercept, the ten coefficients and R² of least squares;
+  * SVC with the three kernels on iris: the predictions, the support vectors of each class, the intercepts and the
+    one-vs-one decisions. The solver follows libsvm step by step, down to keeping the kernel rows in `f32` and computing
+    gamma "scale" with NumPy's pairwise sum, so it takes the same steps and stops at the same point;
+  * the predictions of KNN on iris and its values on diabetes, ties included.
 * **The same to three decimals:**
   * the accuracy and the log loss of logistic regression, on text and on iris;
   * the accuracy and the decision values of LinearSVC on the TF-IDF of tweet-sentiment-analysis (bigrams, `max_df`,

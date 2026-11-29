@@ -2,6 +2,8 @@ from text import tokenize, fit_counts, fit_tfidf, transform
 from linear import solve, fit_linear, predict_linear
 from tree import sort_by_key, fit_forest_classifier, predict_classes
 from bayes import fit_multinomial, predict
+from neighbors import fit_knn_classifier, predict_knn_classes, fit_knn_regressor, predict_knn_values
+from kernel_svm import fit_kernel_svc, predict_kernel_svc, svc_options, variance, pair_decisions, SVC, SVCPair
 
 fn test_tokens_are_two_or_more_word_characters_in_lower_case():
     assert_eq(tokenize("A cat, the Café! x 42 snake_case"), ["cat", "the", "café", "42", "snake_case"])
@@ -35,3 +37,55 @@ fn test_naive_bayes_on_word_counts():
     let v = fit_counts(docs, 0)
     let m = fit_multinomial(transform(v, docs), ["sport", "sport", "tech", "tech"], 1.0)
     assert_eq(predict(m, transform(v, ["goal team", "cloud code"])), ["sport", "tech"])
+
+fn test_knn_votes_and_breaks_ties_like_scikit_learn():
+    let x = [[0.0], [1.0], [2.0], [10.0], [11.0]]
+    let y = ["b", "b", "a", "c", "c"]
+    let m = fit_knn_classifier(x, y, 3).unwrap()
+    assert_eq(predict_knn_classes(m, [[0.5], [10.5]]), ["b", "c"])
+    # Two votes each for "a" and "b": the class first in sorted order wins.
+    let tie = fit_knn_classifier([[0.0], [1.0], [2.0], [3.0]], ["b", "a", "b", "a"], 4).unwrap()
+    assert_eq(predict_knn_classes(tie, [[1.5]]), ["a"])
+    # Equal distances: the row that comes first in the training data is the nearer one.
+    let first = fit_knn_classifier([[1.0], [-1.0]], ["right", "left"], 1).unwrap()
+    assert_eq(predict_knn_classes(first, [[0.0]]), ["right"])
+
+fn test_knn_regression_is_the_mean_of_the_neighbours():
+    let m = fit_knn_regressor([[0.0], [1.0], [5.0]], [1.0, 3.0, 100.0], 2).unwrap()
+    assert_eq(predict_knn_values(m, [[0.4]]), [2.0])
+
+fn test_knn_refuses_more_neighbours_than_rows():
+    assert_eq(fit_knn_classifier([[0.0], [1.0]], ["a", "b"], 3), Err("k is 3, but there are only 2 training row(s)"))
+    assert(fit_knn_regressor([[0.0]], [1.0], 0).is_err())
+
+fn test_kernel_svc_separates_classes_with_every_kernel():
+    let x = [[0.0, 0.0], [0.3, 0.2], [0.1, 0.4], [3.0, 3.0], [3.2, 2.9], [2.8, 3.3], [0.0, 3.0], [0.2, 3.2], [0.3, 2.8]]
+    let y = ["a", "a", "a", "b", "b", "b", "c", "c", "c"]
+    for kern in ["rbf", "linear", "poly"]:
+        var o = svc_options()
+        o.kernel = kern
+        let m = fit_kernel_svc(x, y, o).unwrap()
+        assert_eq(m.pairs.len(), 3)
+        assert_eq(predict_kernel_svc(m, [[0.1, 0.1], [3.1, 3.0], [0.1, 3.1]]), ["a", "b", "c"])
+
+fn test_gamma_scale_is_one_over_features_times_the_variance():
+    let x = [[1.0, 2.0], [3.0, 4.0]]
+    assert_eq(variance(x), 1.25)
+    let m = fit_kernel_svc(x, ["a", "b"], svc_options()).unwrap()
+    assert_eq(m.gamma, 1.0 / (2.0 * 1.25))
+    var o = svc_options()
+    o.gamma = Some(0.5)
+    assert_eq(fit_kernel_svc(x, ["a", "b"], o).unwrap().gamma, 0.5)
+
+fn test_a_tie_of_votes_goes_to_the_class_first_in_sorted_order():
+    # No support vectors, so each decision is -rho: a-b votes a, a-c votes c, b-c votes b, one vote each.
+    let pair = (first: Int, second: Int, rho: Float) => SVCPair(first: first, second: second, vectors: [], coef: [], rho: rho, iterations: 0)
+    let m = SVC(classes: ["a", "b", "c"], kernel: "linear", gamma: 1.0, degree: 3, coef0: 0.0, pairs: [pair(0, 1, -1.0), pair(0, 2, 1.0), pair(1, 2, -1.0)])
+    assert_eq(pair_decisions(m, [0.0]), [1.0, -1.0, 1.0])
+    assert_eq(predict_kernel_svc(m, [[0.0]]), ["a"])
+
+fn test_kernel_svc_refuses_bad_options():
+    var o = svc_options()
+    o.kernel = "sigmoid"
+    assert_eq(fit_kernel_svc([[0.0], [1.0]], ["a", "b"], o).is_err(), True)
+    assert_eq(fit_kernel_svc([[0.0], [1.0]], ["a", "a"], svc_options()), Err("there has to be more than one class"))

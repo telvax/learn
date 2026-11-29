@@ -4,7 +4,9 @@ import re, sys
 mine = dict(l.split(" ", 1) for l in open(sys.argv[1]).read().splitlines() if " " in l)
 theirs = dict(l.split(" ", 1) for l in open(sys.argv[2]).read().splitlines() if " " in l)
 close = {"logistic-text": {"acc": 0.02, "loss": 0.005}, "logistic-iris": {"acc": 0.02, "loss": 0.005},
-         "forest-iris": {"acc": -0.07}, "svc": {"acc": 0.01, "d00": 0.005, "d11": 0.005}, "forest-diabetes": {"r2": -0.08}}
+         "forest-iris": {"acc": -0.07}, "svc": {"acc": 0.01, "d00": 0.005, "d11": 0.005}, "forest-diabetes": {"r2": -0.08},
+         # The same dual problem, solved by the same SMO to the same tolerance: the intercepts and decisions agree closely.
+         **{f"svc-{k}-dual": {**{f"b{i}": 1e-4 for i in range(3)}, **{f"d{i}": 1e-4 for i in range(15)}} for k in ["rbf", "linear", "poly"]}}
 bad = []
 for key, want in theirs.items():
     got = mine.get(key)

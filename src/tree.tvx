@@ -181,13 +181,25 @@ fn columns_of(x: List[List[Float]]) -> List[List[Float]]:
         cols.push(x |> std.iter.map(r => r.get(j).unwrap()))
     cols
 
+# A forest grown in native code on every core (`std.ml.grow_forest`, #409). The seed of each tree comes from `seed`
+# first, and each tree draws its bootstrap sample and its features from its own generator, so the forest does not
+# depend on the number of cores.
 fn forest(x: List[List[Float]], y: List[Float], classes: List[Text], trees: Int, max_features: Int, max_depth: Int, seed: Int) -> Forest:
-    let g = std.random.Generator.new(seed)
+    let grown = std.ml.grow_forest(columns_of(x), y, int(classes.len()), trees, max_features, max_depth, seed)
+    Forest(trees: grown |> std.iter.map(t => Tree(feature: t.0, threshold: t.1, left: t.2, right: t.3, value: t.4)), classes: classes)
+
+# The same forest in Telvax, step by step: what the native one is checked against (the tests compare the two).
+fn forest_reference(x: List[List[Float]], y: List[Float], classes: List[Text], trees: Int, max_features: Int, max_depth: Int, seed: Int) -> Forest:
+    let master = std.random.Generator.new(seed)
+    var seeds: List[Int] = []
+    for t in range(trees):
+        seeds.push(master.int(0, 2147483647))
     let cols = columns_of(x)
     let n = int(x.len())
     let k = int(classes.len())
     var out: List[Tree] = []
-    for t in range(trees):
+    for s in seeds:
+        let g = std.random.Generator.new(s)
         # A bootstrap sample: n rows drawn with replacement.
         var idx: List[Int] = []
         for i in range(n):

@@ -1,6 +1,6 @@
 from text import tokenize, fit_counts, fit_tfidf, transform
 from linear import solve, fit_linear, predict_linear
-from tree import sort_by_key, fit_forest_classifier, predict_classes
+from tree import sort_by_key, fit_forest_classifier, predict_classes, forest, forest_reference
 from bayes import fit_multinomial, predict
 from neighbors import fit_knn_classifier, predict_knn_classes, fit_knn_regressor, predict_knn_values
 from kernel_svm import fit_kernel_svc, predict_kernel_svc, svc_options, variance, pair_decisions, SVC, SVCPair
@@ -89,3 +89,13 @@ fn test_kernel_svc_refuses_bad_options():
     o.kernel = "sigmoid"
     assert_eq(fit_kernel_svc([[0.0], [1.0]], ["a", "b"], o).is_err(), True)
     assert_eq(fit_kernel_svc([[0.0], [1.0]], ["a", "a"], svc_options()), Err("there has to be more than one class"))
+
+fn test_the_native_forest_is_the_telvax_one():
+    # Classes: two features, a few rows, every feature tried or one of two drawn.
+    let x = [[5.1, 3.5], [4.9, 3.0], [6.7, 3.1], [6.3, 2.5], [5.8, 2.7], [7.1, 3.0], [5.0, 3.4], [6.0, 2.2], [5.5, 2.4], [6.9, 3.1]]
+    let y = [0.0, 0.0, 1.0, 2.0, 1.0, 2.0, 0.0, 1.0, 1.0, 2.0]
+    for m in [1, 2]:
+        assert_eq(forest(x, y, ["a", "b", "c"], 6, m, 0, 42), forest_reference(x, y, ["a", "b", "c"], 6, m, 0, 42))
+    # Values, with a depth limit.
+    let v = [1.5, 1.2, 4.0, 3.1, 2.2, 5.0, 1.1, 2.9, 2.0, 4.4]
+    assert_eq(forest(x, v, [], 5, 2, 3, 7), forest_reference(x, v, [], 5, 2, 3, 7))
